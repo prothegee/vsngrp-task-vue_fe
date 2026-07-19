@@ -31,13 +31,11 @@ Login does nothing or fails in the browser, often with no clear message. The net
 
 The frontend sends credentialed requests: the fetch client uses `credentials: 'include'` (`VITE_WITH_CREDENTIALS=include` in `envs/.env.development`, applied in `apps/common/plugins/fetch.js`). For a credentialed cross-origin request, the browser requires the response to carry a specific `Access-Control-Allow-Origin` (not `*`) plus `Access-Control-Allow-Credentials: true`.
 
-The backend only allowlists `http://127.0.0.1:8080` (and its https form). The vite dev server binds host `127.0.0.1` port `8080` (`apps/web-sample/vite.config.js`). If the page is opened at `http://localhost:8080`, the browser sends `Origin: http://localhost:8080`, which is not allowlisted. The backend then falls back to `Access-Control-Allow-Origin: *`, and the browser blocks the credentialed response, so login fails.
+Originally the backend allowlisted only `http://127.0.0.1:8080` (and its https form). The vite dev server binds host `127.0.0.1` port `8080` (`apps/web-sample/vite.config.js`). If the page was opened at `http://localhost:8080`, the browser sent `Origin: http://localhost:8080`, which was not on the allowlist. For a non-allowlisted origin the backend returns no `Access-Control-Allow-Origin` header at all (the preflight is a 204 with the header missing), so the browser blocked the credentialed response and login failed. To a browser `localhost` and `127.0.0.1` are different origins even though they resolve to the same machine.
 
 ### Solution
 
-Open the app at `http://127.0.0.1:8080`, matching the allowlisted origin and the vite host. Do not use `localhost:8080`.
-
-Optional, if localhost must also work: add the localhost origins to the backend CORS allowlist in `apps/sample-api/.env.json` (`CORS_OPTIONS.origin`), for example `http://localhost:8080` and `https://localhost:8080`.
+Fixed: the backend allowlist now includes `http://localhost:8080` and `https://localhost:8080` alongside the `127.0.0.1` forms (`CORS_OPTIONS.origin` in `apps/sample-api/.env.json`). Both hosts work, so opening the app at either `http://127.0.0.1:8080` or `http://localhost:8080` logs in.
 
 ### Why this is valid
 
@@ -48,18 +46,17 @@ The mismatch is between the browser `Origin` header and the server allowlist. Us
 Compare the CORS response header the backend returns for each origin (backend must be running):
 
 ```bash
-# allowlisted host: specific origin + credentials
+# both hosts are now allowlisted: each returns its own origin + credentials
 curl -s -i -X POST http://127.0.0.1:3000/api/auth/login \
   -H 'Content-Type: application/json' -H 'Origin: http://127.0.0.1:8080' \
   -d '{"email":"test","password":"test"}' | grep -i '^access-control-allow-'
 
-# non-allowlisted host: falls back to * (a credentialed request rejects this)
 curl -s -i -X POST http://127.0.0.1:3000/api/auth/login \
   -H 'Content-Type: application/json' -H 'Origin: http://localhost:8080' \
-  -d '{"email":"test","password":"test"}' | grep -i '^access-control-allow-origin'
+  -d '{"email":"test","password":"test"}' | grep -i '^access-control-allow-'
 ```
 
-Expected: the 127.0.0.1 origin returns `Access-Control-Allow-Origin: http://127.0.0.1:8080` with `Access-Control-Allow-Credentials: true`, and the localhost origin returns `Access-Control-Allow-Origin: *`. Observed: exactly this.
+Expected: the `127.0.0.1:8080` origin returns `Access-Control-Allow-Origin: http://127.0.0.1:8080`, the `localhost:8080` origin returns `Access-Control-Allow-Origin: http://localhost:8080`, and both carry `Access-Control-Allow-Credentials: true`. Observed: exactly this.
 
 <br>
 
@@ -93,15 +90,15 @@ Port map: 3000 is the Express API, 8080 is this frontend (`web-sample`), 8081 is
 
 ### Solution
 
-Run the frontend on 8080. If Vite landed on 8081 because 8080 was busy, stop the process holding 8080, then restart the frontend:
+Run the frontend on 8080. `debug-fe.sh` now guards this: it checks 8080 before starting and exits with a clear "port 8080 is already in use" message if the port is busy, so Vite cannot silently drift to 8081. If it reports the port is busy, free it then re-run:
 
 ```bash
-ss -ltnp | rg ':8080 '   # find the stale holder
-kill <pid>               # stop it (confirm it is a stale vite or node first)
+ss -ltnp | rg ':8080 '   # find the holder
+fuser -k 8080/tcp        # stop it (confirm it is a stale vite or node first)
 ./debug-fe.sh            # restart, now binds 8080
 ```
 
-Then open `http://127.0.0.1:8080`. Optional hardening: set `strictPort: true` in `apps/web-sample/vite.config.js` so Vite errors with a clear port-in-use message instead of silently drifting to 8081.
+Then open `http://127.0.0.1:8080` or `http://localhost:8080`.
 
 ### Why this is valid
 
@@ -130,7 +127,7 @@ Expected: 8081 returns no allow-origin, 8080 returns `Access-Control-Allow-Origi
 
 ## Note
 
-No frontend code change was required. The credentials are correct (`test` / `test` / `111111`) and the login flow is wired correctly. The login failure was the backend keyv bug. The two frontend-facing gotchas to keep in mind when demoing: open on `127.0.0.1:8080` (not localhost), and make sure Vite actually bound 8080 (not 8081).
+No frontend code change was required. The credentials are correct (`test` / `test` / `111111`) and the login flow is wired correctly. The login failure was the backend keyv bug. Both former gotchas are now handled: `localhost:8080` works because the backend allowlist includes it, and `debug-fe.sh` guards port 8080 so Vite cannot drift to 8081. For a reproducible install the frontend `package-lock.json` is committed, so `npm ci` pins the same dependency versions on every clone.
 
 <br>
 
